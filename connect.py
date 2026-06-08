@@ -435,6 +435,7 @@ def run(config):
         child = spawn_child(config, logger)
         pending_response = None
         saw_connected = False
+        saw_insufficient_config = False
 
         patterns = [
             re.compile(r"([Pp]assword:|密码[:：])"),
@@ -448,6 +449,7 @@ def run(config):
             "ESP session established with server",
             "Session authentication will expire",
             "Session terminated by server; exiting.",
+            "Insufficient configuration found",
             pexpect.EOF,
         ]
 
@@ -490,6 +492,17 @@ def run(config):
                 terminate_child(child, logger)
                 return 1
             elif match == 11:
+                saw_insufficient_config = True
+                logger.event(
+                    "ocproxy did not receive VPN IP configuration; this can happen on campus "
+                    "networks where PKU resources are already directly reachable"
+                )
+            elif match == 12:
+                if saw_insufficient_config:
+                    logger.event(
+                        "connection ended after missing VPN configuration; run "
+                        "'./connect.py test' to check direct PKU reachability"
+                    )
                 return wait_for_completion(child, logger)
 
 
@@ -722,12 +735,60 @@ def http_head_via_socks(url, proxy_port, timeout=10):
     return int(match.group(1)), status_line
 
 
+def http_head_direct(url, timeout=10):
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("test URL must be http:// or https:// with a hostname")
+
+    target_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+
+    sock = socket.create_connection((parsed.hostname, target_port), timeout=timeout)
+    sock.settimeout(timeout)
+    try:
+        if parsed.scheme == "https":
+            context = ssl.create_default_context()
+            sock = context.wrap_socket(sock, server_hostname=parsed.hostname)
+            sock.settimeout(timeout)
+
+        request = (
+            f"HEAD {path} HTTP/1.1\r\n"
+            f"Host: {parsed.hostname}\r\n"
+            "User-Agent: pku-vpn-connector/1.0\r\n"
+            "Connection: close\r\n\r\n"
+        )
+        sock.sendall(request.encode("ascii"))
+        response = b""
+        while b"\r\n" not in response and len(response) < 4096:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            response += chunk
+    finally:
+        sock.close()
+
+    status_line = response.split(b"\r\n", 1)[0].decode("iso-8859-1", errors="replace")
+    match = re.match(r"HTTP/\d(?:\.\d)?\s+(\d{3})\b", status_line)
+    if not match:
+        raise OSError("target did not return an HTTP status line")
+    return int(match.group(1)), status_line
+
+
 def test_connection(config, url):
     state = connection_state(config)
     if not state["tmux"]:
-        print(f"not connected: tmux session {SESSION_NAME} is absent")
-        print("Run: ./connect.py start")
-        return 1
+        try:
+            status_code, status_line = http_head_direct(url)
+        except Exception:
+            print(f"not connected: tmux session {SESSION_NAME} is absent")
+            print("Run: ./connect.py start")
+            return 1
+        print(f"ok: {url} returned {status_code} directly")
+        print(status_line)
+        print("VPN proxy is not running, but the test target is reachable without it.")
+        return 0
     if not state["listener"]:
         print(f"not connected: SOCKS port {config['proxy_port']} is not listening")
         print(f"logs: {LOG_PATH}")

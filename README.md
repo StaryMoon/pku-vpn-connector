@@ -69,7 +69,7 @@ Test that the SOCKS proxy can reach PKU IT services:
 ./connect.py test
 ```
 
-The default test target is `https://its.pku.edu.cn/`. You can test another HTTP or HTTPS URL:
+The default test target is `https://its.pku.edu.cn/`. If the VPN proxy is not running but the target is reachable directly, `test` reports that too. You can test another HTTP or HTTPS URL:
 
 ```sh
 ./connect.py test https://software.pku.edu.cn/
@@ -174,6 +174,8 @@ To test an active connection:
 ```sh
 ./connect.py test
 ```
+
+If you are already on a campus network, `test` may report that the target is reachable directly without the VPN proxy.
 
 If dependencies are missing, the usual fix is:
 

@@ -2,9 +2,11 @@
 import os
 import shutil
 import socket
+import socketserver
 import subprocess
 import tempfile
 import threading
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 
@@ -107,6 +109,22 @@ def start_fake_socks_server(status_line=b"HTTP/1.1 204 No Content\r\n\r\n"):
     if not ready.wait(2):
         raise AssertionError("fake SOCKS server did not start")
     return seen["port"], seen, errors, thread
+
+
+class HeadOnlyHandler(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.send_response(204)
+        self.end_headers()
+
+    def log_message(self, _format, *_args):
+        pass
+
+
+def start_http_server():
+    server = socketserver.TCPServer(("127.0.0.1", 0), HeadOnlyHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/check"
 
 
 def run_sequence(name, expected):
@@ -284,6 +302,23 @@ def main():
         raise AssertionError(f"unexpected SOCKS target: {seen.get('target')}")
     if not seen.get("request", "").startswith("HEAD /check HTTP/1.1"):
         raise AssertionError(f"unexpected HTTP request: {seen.get('request')!r}")
+
+    server, direct_url = start_http_server()
+    try:
+        result = subprocess.run(
+            [str(CONNECT), "test", direct_url],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=10,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    if result.returncode != 0:
+        raise AssertionError(f"direct fallback test failed\nstdout={result.stdout}\nstderr={result.stderr}")
+    if "reachable without it" not in result.stdout:
+        raise AssertionError(f"direct fallback message missing\nstdout={result.stdout}")
 
     cases = {
         "id": ["test-pass", "654321"],
