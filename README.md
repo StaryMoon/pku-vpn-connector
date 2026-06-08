@@ -2,7 +2,9 @@
 
 A single-file command for connecting to PKU VPN with `openconnect`, `ocproxy`, and `tmux`.
 
-The shareable tool is `connect.sh`. It does not contain personal credentials. Each user stores their own private config in `~/.pku-vpn/config.json`.
+This is an unofficial helper intended for PKU students. It does not bypass PKU account rules or provide access to anyone without valid PKU VPN credentials.
+
+The shareable tool is `connect.sh`. It does not contain personal credentials. Each user stores their own private config in a local `.pku-vpn/` folder beside `connect.sh`.
 
 ## Requirements
 
@@ -13,27 +15,15 @@ brew install openconnect ocproxy tmux
 python3 -m pip install --user pexpect
 ```
 
-The script is intended for macOS PKU users with Python 3 available as `python3`.
+The script is intended for macOS PKU users with Python 3.6 or newer available as `python3`.
 If multiple Python installations exist, `connect.sh` prefers one that can import `pexpect`.
 
 ## Setup
 
-This checkout lives at:
-
-```text
-~/code/pku-vpn-connector
-```
-
-Make the script executable:
+Put `connect.sh` in the folder where you want this tool to live, then make it executable:
 
 ```sh
 chmod +x connect.sh
-```
-
-Optional: expose it from your home directory:
-
-```sh
-ln -s ~/code/pku-vpn-connector/connect.sh ~/connect.sh
 ```
 
 Create your private local config:
@@ -50,7 +40,15 @@ You will be prompted for:
 - phone middle 4 digits
 - SOCKS proxy port, default `11080`
 
-The config is written to `~/.pku-vpn/config.json` with user-only permissions.
+The config is written to `.pku-vpn/config.json` beside `connect.sh` with user-only permissions.
+
+Before connecting, run:
+
+```sh
+./connect.sh doctor
+```
+
+`doctor` checks dependencies, local config, permissions, and whether the SOCKS port is already in use. It does not connect to the VPN.
 
 ## Usage
 
@@ -97,23 +95,15 @@ The background connection uses tmux session `pku-vpn`. The SOCKS proxy listens o
 
 ## Configuration
 
-Default config path:
+Private files live beside `connect.sh`:
 
 ```text
-~/.pku-vpn/config.json
+.pku-vpn/config.json
+.pku-vpn/connect.log
+.pku-vpn/runtime.json
 ```
 
-Logs:
-
-```text
-~/.pku-vpn/connect.log
-```
-
-Runtime config used by tmux:
-
-```text
-~/.pku-vpn/runtime.json
-```
+`.gitignore` excludes `.pku-vpn/`, so local credentials and logs should not be committed when sharing this repository.
 
 Supported environment overrides:
 
@@ -130,7 +120,7 @@ PKU_VPN_URL
 PKU_VPN_PYTHON
 ```
 
-Precedence is: built-in defaults, then `~/.pku-vpn/config.json`, then environment variables.
+Precedence is: built-in defaults, then `.pku-vpn/config.json`, then environment variables.
 
 Example temporary port override:
 
@@ -138,32 +128,57 @@ Example temporary port override:
 PKU_VPN_PROXY_PORT=11081 ./connect.sh restart
 ```
 
+Prefer `./connect.sh init` for saved credentials. Environment variables such as `PKU_VPN_PASS` can be visible in shell history, process environments, or terminal logs.
+
 ## Sharing
 
-Share only `connect.sh` and this README, or share this `pku-vpn-connector` directory.
+Share `connect.sh` and this README, or share the whole `pku-vpn-connector` folder.
 
 Do not share:
 
-- `~/.pku-vpn/config.json`
-- `~/.pku-vpn/runtime.json`
-- `~/.pku-vpn/connect.log`
+- `.pku-vpn/config.json`
+- `.pku-vpn/runtime.json`
+- `.pku-vpn/connect.log`
+- screenshots or terminal output that include your account details
 
-The script redacts credentials from logs, but logs can still contain IP addresses, session IDs, timestamps, and connection diagnostics.
+The script redacts configured credentials from logs, but logs can still contain IP addresses, session IDs, timestamps, and connection diagnostics.
+
+Before uploading or sending a copy, check:
+
+```sh
+git status --short
+```
+
+There should be no `.pku-vpn/` files listed.
 
 ## Troubleshooting
 
-If dependencies are missing, the script prints install hints. The usual fix is:
+Run the diagnostic command first:
+
+```sh
+./connect.sh doctor
+```
+
+If dependencies are missing, the usual fix is:
 
 ```sh
 brew install openconnect ocproxy tmux
 python3 -m pip install --user pexpect
 ```
 
+If Homebrew is missing, install it from <https://brew.sh/>, then rerun the commands above.
+
 If the VPN does not connect:
 
 ```sh
 ./connect.sh status
 ./connect.sh logs -n 80
+```
+
+If the SOCKS port is already in use, choose another port:
+
+```sh
+PKU_VPN_PROXY_PORT=11081 ./connect.sh restart
 ```
 
 If the tmux session is stuck:
@@ -173,7 +188,7 @@ If the tmux session is stuck:
 ./connect.sh start
 ```
 
-If your credentials changed:
+If your PKU password or verification details changed:
 
 ```sh
 ./connect.sh init
