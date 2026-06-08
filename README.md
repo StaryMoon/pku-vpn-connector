@@ -2,9 +2,7 @@
 
 A single-file command for connecting to PKU VPN with `openconnect`, `ocproxy`, and `tmux`.
 
-This is an unofficial helper intended for PKU students. It does not bypass PKU account rules or provide access to anyone without valid PKU VPN credentials.
-
-The shareable tool is `connect.sh`. It does not contain personal credentials. Each user stores their own private config in a local `.pku-vpn/` folder beside `connect.sh`.
+The shareable tool is `connect.py`. It does not contain personal credentials. Each user stores their own private config in a local `.pku-vpn/` folder beside `connect.py`.
 
 ## Requirements
 
@@ -16,20 +14,19 @@ python3 -m pip install --user pexpect
 ```
 
 The script is intended for macOS PKU users with Python 3.6 or newer available as `python3`.
-If multiple Python installations exist, `connect.sh` prefers one that can import `pexpect`.
 
 ## Setup
 
-Put `connect.sh` in the folder where you want this tool to live, then make it executable:
+Put `connect.py` in the folder where you want this tool to live, then make it executable:
 
 ```sh
-chmod +x connect.sh
+chmod +x connect.py
 ```
 
 Create your private local config:
 
 ```sh
-./connect.sh init
+./connect.py init
 ```
 
 You will be prompted for:
@@ -40,12 +37,12 @@ You will be prompted for:
 - phone middle 4 digits
 - SOCKS proxy port, default `11080`
 
-The config is written to `.pku-vpn/config.json` beside `connect.sh` with user-only permissions.
+The config is written to `.pku-vpn/config.json` beside `connect.py` with user-only permissions.
 
 Before connecting, run:
 
 ```sh
-./connect.sh doctor
+./connect.py doctor
 ```
 
 `doctor` checks dependencies, local config, permissions, and whether the SOCKS port is already in use. It does not connect to the VPN.
@@ -55,47 +52,47 @@ Before connecting, run:
 Start the VPN in the background:
 
 ```sh
-./connect.sh
+./connect.py
 # or
-./connect.sh start
+./connect.py start
 ```
 
 Check connection status:
 
 ```sh
-./connect.sh status
+./connect.py status
 ```
 
 Show recent logs:
 
 ```sh
-./connect.sh logs
-./connect.sh logs -n 40
+./connect.py logs
+./connect.py logs -n 40
 ```
 
 Restart the VPN:
 
 ```sh
-./connect.sh restart
+./connect.py restart
 ```
 
 Stop the VPN:
 
 ```sh
-./connect.sh stop
+./connect.py stop
 ```
 
 Run in the foreground for debugging:
 
 ```sh
-./connect.sh run
+./connect.py run
 ```
 
 The background connection uses tmux session `pku-vpn`. The SOCKS proxy listens on the configured port, usually `11080`.
 
 ## Configuration
 
-Private files live beside `connect.sh`:
+Private files live beside `connect.py`:
 
 ```text
 .pku-vpn/config.json
@@ -117,7 +114,6 @@ PKU_VPN_OPENCONNECT
 PKU_VPN_OCPROXY
 PKU_VPN_TMUX
 PKU_VPN_URL
-PKU_VPN_PYTHON
 ```
 
 Precedence is: built-in defaults, then `.pku-vpn/config.json`, then environment variables.
@@ -125,14 +121,14 @@ Precedence is: built-in defaults, then `.pku-vpn/config.json`, then environment 
 Example temporary port override:
 
 ```sh
-PKU_VPN_PROXY_PORT=11081 ./connect.sh restart
+PKU_VPN_PROXY_PORT=11081 ./connect.py restart
 ```
 
-Prefer `./connect.sh init` for saved credentials. Environment variables such as `PKU_VPN_PASS` can be visible in shell history, process environments, or terminal logs.
+Prefer `./connect.py init` for saved credentials. Environment variables such as `PKU_VPN_PASS` can be visible in shell history, process environments, or terminal logs.
 
 ## Sharing
 
-Share `connect.sh` and this README, or share the whole `pku-vpn-connector` folder.
+Share `connect.py` and this README, or share the whole `pku-vpn-connector` folder.
 
 Do not share:
 
@@ -156,7 +152,7 @@ There should be no `.pku-vpn/` files listed.
 Run the diagnostic command first:
 
 ```sh
-./connect.sh doctor
+./connect.py doctor
 ```
 
 If dependencies are missing, the usual fix is:
@@ -171,33 +167,31 @@ If Homebrew is missing, install it from <https://brew.sh/>, then rerun the comma
 If the VPN does not connect:
 
 ```sh
-./connect.sh status
-./connect.sh logs -n 80
+./connect.py status
+./connect.py logs -n 80
 ```
 
 If the SOCKS port is already in use, choose another port:
 
 ```sh
-PKU_VPN_PROXY_PORT=11081 ./connect.sh restart
+PKU_VPN_PROXY_PORT=11081 ./connect.py restart
 ```
 
 If the tmux session is stuck:
 
 ```sh
-./connect.sh stop
-./connect.sh start
+./connect.py stop
+./connect.py start
 ```
 
 If your PKU password or verification details changed:
 
 ```sh
-./connect.sh init
+./connect.py init
 ```
 
-If your shell is unusual, these forms should all work:
+You can also run the script through Python directly:
 
 ```sh
-./connect.sh status
-bash connect.sh status
-zsh connect.sh status
+python3 connect.py status
 ```

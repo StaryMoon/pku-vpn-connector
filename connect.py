@@ -1,22 +1,4 @@
-#!/bin/sh
-''':'
-if [ -n "${PKU_VPN_PYTHON:-}" ]; then
-  exec "$PKU_VPN_PYTHON" "$0" "$@"
-fi
-
-for _python in python3 /opt/homebrew/Caskroom/miniforge/base/bin/python3 /opt/homebrew/bin/python3 /usr/bin/python3; do
-  if command -v "$_python" >/dev/null 2>&1; then
-    if "$_python" -c "import sys; assert sys.version_info >= (3, 6); import pexpect" >/dev/null 2>&1; then
-      exec "$_python" "$0" "$@"
-    fi
-    if [ -z "${_fallback_python:-}" ] && "$_python" -c "import sys; assert sys.version_info >= (3, 6)" >/dev/null 2>&1; then
-      _fallback_python="$(command -v "$_python")"
-    fi
-  fi
-done
-
-exec "${_fallback_python:-python3}" "$0" "$@"
-':'''
+#!/usr/bin/env python3
 import argparse
 import datetime as _datetime
 import getpass

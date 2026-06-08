@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CONNECT = ROOT / "connect.sh"
+CONNECT = ROOT / "connect.py"
 
 
 FAKE_OPENCONNECT = r"""#!/usr/bin/env python3
@@ -52,7 +52,7 @@ time.sleep(0.1)
 
 def copy_connect(work):
     work.mkdir()
-    test_connect = work / "connect.sh"
+    test_connect = work / "connect.py"
     shutil.copy2(CONNECT, test_connect)
     test_connect.chmod(0o755)
     return test_connect
@@ -112,7 +112,7 @@ def run_sequence(name, expected):
 
         log_path = work / ".pku-vpn" / "connect.log"
         if not log_path.exists():
-            raise AssertionError(f"{name}: log was not written beside connect.sh")
+            raise AssertionError(f"{name}: log was not written beside connect.py")
 
         log_text = log_path.read_text(encoding="utf-8", errors="replace")
         for secret in ("test-pass", "654321", "2468", "test-user"):
@@ -125,8 +125,7 @@ def run_sequence(name, expected):
 def main():
     for argv in (
         [str(CONNECT), "--help"],
-        ["bash", str(CONNECT), "--help"],
-        ["zsh", str(CONNECT), "--help"],
+        ["python3", str(CONNECT), "--help"],
     ):
         subprocess.run(argv, check=True, stdout=subprocess.DEVNULL)
 
