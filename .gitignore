@@ -1,0 +1,14 @@
+.pku-vpn/
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+*.log
+*.tmp
+*.swp
+*~
+
+.DS_Store
+.idea/
+.vscode/

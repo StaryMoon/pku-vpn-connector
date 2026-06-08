@@ -39,7 +39,9 @@ except ImportError:
 
 SESSION_NAME = "pku-vpn"
 VPN_URL = "vpn.pku.edu.cn"
-CONFIG_DIR = Path.home() / ".pku-vpn"
+SCRIPT_PATH = Path(__file__).resolve()
+SCRIPT_DIR = SCRIPT_PATH.parent
+CONFIG_DIR = SCRIPT_DIR / ".pku-vpn"
 CONFIG_PATH = CONFIG_DIR / "config.json"
 LOG_PATH = CONFIG_DIR / "connect.log"
 RUNTIME_CONFIG_PATH = CONFIG_DIR / "runtime.json"
@@ -280,7 +282,7 @@ def tmux_command(config):
         "-s",
         SESSION_NAME,
         sys.executable,
-        str(Path(__file__).resolve()),
+        str(SCRIPT_PATH),
         "--runtime-config",
         str(RUNTIME_CONFIG_PATH),
         "run",

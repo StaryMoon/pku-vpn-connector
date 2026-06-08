@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HOME = Path.home()
 CONNECT = ROOT / "connect.sh"
-LOG = HOME / ".pku-vpn" / "connect.log"
 
 
 FAKE_OPENCONNECT = r"""#!/usr/bin/env python3
@@ -54,6 +53,12 @@ time.sleep(0.1)
 def run_sequence(name, expected):
     with tempfile.TemporaryDirectory() as td:
         temp = Path(td)
+        work = temp / "project"
+        work.mkdir()
+        test_connect = work / "connect.sh"
+        shutil.copy2(CONNECT, test_connect)
+        test_connect.chmod(0o755)
+
         fake = temp / "openconnect"
         transcript = temp / "transcript.txt"
         fake.write_text(FAKE_OPENCONNECT, encoding="utf-8")
@@ -78,7 +83,7 @@ def run_sequence(name, expected):
             }
         )
         result = subprocess.run(
-            [str(CONNECT), "run"],
+            [str(test_connect), "run"],
             env=env,
             text=True,
             stdout=subprocess.PIPE,
@@ -94,7 +99,11 @@ def run_sequence(name, expected):
         if answers != expected:
             raise AssertionError(f"{name}: expected {expected}, got {answers}")
 
-        log_text = LOG.read_text(encoding="utf-8", errors="replace")
+        log_path = work / ".pku-vpn" / "connect.log"
+        if not log_path.exists():
+            raise AssertionError(f"{name}: log was not written beside connect.sh")
+
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
         for secret in ("test-pass", "654321", "2468", "test-user"):
             if secret in log_text:
                 raise AssertionError(f"{name}: secret leaked to log: {secret}")
@@ -110,14 +119,21 @@ def main():
     ):
         subprocess.run(argv, check=True, stdout=subprocess.DEVNULL)
 
-    with tempfile.TemporaryDirectory() as home:
+    with tempfile.TemporaryDirectory() as td:
+        temp = Path(td)
+        work = temp / "project"
+        work.mkdir()
+        test_connect = work / "connect.sh"
+        shutil.copy2(CONNECT, test_connect)
+        test_connect.chmod(0o755)
+
         env = os.environ.copy()
-        env["HOME"] = home
+        env["HOME"] = str(temp / "home")
         env["PKU_VPN_OPENCONNECT"] = "/missing/openconnect"
         env["PKU_VPN_OCPROXY"] = "/missing/ocproxy"
         env["PKU_VPN_TMUX"] = "/missing/tmux"
         result = subprocess.run(
-            [str(CONNECT), "start"],
+            [str(test_connect), "start"],
             input="u_test\np_test\n123456\n7890\n12080\n",
             env=env,
             text=True,
@@ -127,9 +143,12 @@ def main():
         )
         if result.returncode == 2:
             raise AssertionError(f"first-run setup was not offered\nstdout={result.stdout}")
-        config = Path(home) / ".pku-vpn" / "config.json"
+        config = work / ".pku-vpn" / "config.json"
         if not config.exists():
-            raise AssertionError("first-run setup did not write config.json")
+            raise AssertionError("first-run setup did not write local config.json")
+        home_config = Path(env["HOME"]) / ".pku-vpn" / "config.json"
+        if home_config.exists():
+            raise AssertionError("first-run setup wrote config.json under HOME")
 
     cases = {
         "id": ["test-pass", "654321"],
