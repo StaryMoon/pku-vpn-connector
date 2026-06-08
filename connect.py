@@ -8,10 +8,12 @@ import re
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 try:
     import pexpect
@@ -32,6 +34,7 @@ START_WAIT_SECONDS = 12
 MAX_LOG_BYTES = 1_000_000
 
 DEFAULT_PROXY_PORT = "11080"
+DEFAULT_TEST_URL = "https://its.pku.edu.cn/"
 CONFIG_KEYS = ("user", "password", "id_card", "phone", "proxy_port")
 SECRET_KEYS = ("user", "password", "id_card", "phone")
 
@@ -625,6 +628,124 @@ def logs(_config, lines):
     return 0
 
 
+def socks5_connect(proxy_host, proxy_port, target_host, target_port, timeout):
+    sock = socket.create_connection((proxy_host, int(proxy_port)), timeout=timeout)
+    sock.settimeout(timeout)
+    try:
+        sock.sendall(b"\x05\x01\x00")
+        response = recv_exact(sock, 2)
+        if response != b"\x05\x00":
+            raise OSError("SOCKS5 proxy did not accept no-auth negotiation")
+
+        host_bytes = target_host.encode("idna")
+        if len(host_bytes) > 255:
+            raise OSError("target hostname is too long")
+        request = (
+            b"\x05\x01\x00\x03"
+            + bytes([len(host_bytes)])
+            + host_bytes
+            + int(target_port).to_bytes(2, "big")
+        )
+        sock.sendall(request)
+        header = recv_exact(sock, 4)
+        if header[0] != 5:
+            raise OSError("invalid SOCKS5 response")
+        if header[1] != 0:
+            raise OSError(f"SOCKS5 connect failed with status {header[1]}")
+
+        address_type = header[3]
+        if address_type == 1:
+            remaining = 4
+        elif address_type == 3:
+            length = recv_exact(sock, 1)
+            remaining = length[0]
+        elif address_type == 4:
+            remaining = 16
+        else:
+            raise OSError("invalid SOCKS5 address type")
+        recv_exact(sock, remaining + 2)
+        return sock
+    except Exception:
+        sock.close()
+        raise
+
+
+def recv_exact(sock, size):
+    chunks = []
+    remaining = size
+    while remaining:
+        chunk = sock.recv(remaining)
+        if not chunk:
+            raise OSError("connection closed unexpectedly")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def http_head_via_socks(url, proxy_port, timeout=10):
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("test URL must be http:// or https:// with a hostname")
+
+    target_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+
+    sock = socks5_connect("127.0.0.1", proxy_port, parsed.hostname, target_port, timeout)
+    try:
+        if parsed.scheme == "https":
+            context = ssl.create_default_context()
+            sock = context.wrap_socket(sock, server_hostname=parsed.hostname)
+            sock.settimeout(timeout)
+
+        request = (
+            f"HEAD {path} HTTP/1.1\r\n"
+            f"Host: {parsed.hostname}\r\n"
+            "User-Agent: pku-vpn-connector/1.0\r\n"
+            "Connection: close\r\n\r\n"
+        )
+        sock.sendall(request.encode("ascii"))
+        response = b""
+        while b"\r\n" not in response and len(response) < 4096:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            response += chunk
+    finally:
+        sock.close()
+
+    status_line = response.split(b"\r\n", 1)[0].decode("iso-8859-1", errors="replace")
+    match = re.match(r"HTTP/\d(?:\.\d)?\s+(\d{3})\b", status_line)
+    if not match:
+        raise OSError("target did not return an HTTP status line")
+    return int(match.group(1)), status_line
+
+
+def test_connection(config, url):
+    state = connection_state(config)
+    if not state["tmux"]:
+        print(f"not connected: tmux session {SESSION_NAME} is absent")
+        print("Run: ./connect.py start")
+        return 1
+    if not state["listener"]:
+        print(f"not connected: SOCKS port {config['proxy_port']} is not listening")
+        print(f"logs: {LOG_PATH}")
+        return 1
+
+    try:
+        status_code, status_line = http_head_via_socks(url, config["proxy_port"])
+    except Exception as exc:
+        print(f"test failed: could not reach {url} through SOCKS port {config['proxy_port']}")
+        print(f"error: {exc}")
+        print(f"logs: {LOG_PATH}")
+        return 1
+
+    print(f"ok: {url} returned {status_code} through SOCKS port {config['proxy_port']}")
+    print(status_line)
+    return 0
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(description="PKU VPN connector")
     parser.add_argument("--runtime-config", help=argparse.SUPPRESS)
@@ -632,9 +753,15 @@ def parse_args(argv):
         "command",
         nargs="?",
         default="start",
-        choices=["init", "start", "run", "stop", "restart", "status", "logs", "doctor"],
+        choices=["init", "start", "run", "stop", "restart", "status", "logs", "doctor", "test"],
     )
     parser.add_argument("-n", "--lines", type=int, default=120, help="lines for logs command")
+    parser.add_argument(
+        "test_url",
+        nargs="?",
+        default=DEFAULT_TEST_URL,
+        help="URL for test command",
+    )
     return parser.parse_args(argv)
 
 
@@ -666,6 +793,8 @@ def main(argv=None):
         return logs(config, args.lines)
     if args.command == "doctor":
         return doctor(config)
+    if args.command == "test":
+        return test_connection(config, args.test_url)
     return 2
 
 

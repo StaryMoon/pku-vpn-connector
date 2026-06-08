@@ -63,6 +63,18 @@ Check connection status:
 ./connect.py status
 ```
 
+Test that the SOCKS proxy can reach PKU IT services:
+
+```sh
+./connect.py test
+```
+
+The default test target is `https://its.pku.edu.cn/`. You can test another HTTP or HTTPS URL:
+
+```sh
+./connect.py test https://software.pku.edu.cn/
+```
+
 Show recent logs:
 
 ```sh
@@ -153,6 +165,14 @@ Run the diagnostic command first:
 
 ```sh
 ./connect.py doctor
+```
+
+`doctor` checks local dependencies, config, permissions, and port availability. It does not connect to the VPN.
+
+To test an active connection:
+
+```sh
+./connect.py test
 ```
 
 If dependencies are missing, the usual fix is:

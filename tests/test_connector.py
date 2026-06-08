@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 
@@ -61,6 +63,50 @@ def copy_connect(work):
 def write_executable(path, text="#!/bin/sh\nexit 0\n"):
     path.write_text(text, encoding="utf-8")
     path.chmod(0o755)
+
+
+def start_fake_socks_server(status_line=b"HTTP/1.1 204 No Content\r\n\r\n"):
+    ready = threading.Event()
+    errors = []
+    seen = {}
+
+    def server():
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        seen["port"] = listener.getsockname()[1]
+        ready.set()
+        try:
+            conn, _addr = listener.accept()
+            with conn:
+                greeting = conn.recv(3)
+                if greeting != b"\x05\x01\x00":
+                    raise AssertionError(f"bad SOCKS greeting: {greeting!r}")
+                conn.sendall(b"\x05\x00")
+
+                header = conn.recv(4)
+                if header != b"\x05\x01\x00\x03":
+                    raise AssertionError(f"bad SOCKS request header: {header!r}")
+                host_len = conn.recv(1)[0]
+                host = conn.recv(host_len).decode("ascii")
+                port = int.from_bytes(conn.recv(2), "big")
+                seen["target"] = (host, port)
+                conn.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+
+                request = conn.recv(4096)
+                seen["request"] = request.decode("ascii", errors="replace")
+                conn.sendall(status_line)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            listener.close()
+
+    thread = threading.Thread(target=server, daemon=True)
+    thread.start()
+    if not ready.wait(2):
+        raise AssertionError("fake SOCKS server did not start")
+    return seen["port"], seen, errors, thread
 
 
 def run_sequence(name, expected):
@@ -211,6 +257,33 @@ def main():
             raise AssertionError("doctor succeeded with missing config")
         if "config is missing" not in result.stdout:
             raise AssertionError(f"doctor did not report missing config\nstdout={result.stdout}")
+
+    port, seen, errors, thread = start_fake_socks_server()
+    result = subprocess.run(
+        [
+            "python3",
+            "-c",
+            (
+                "import importlib.util, sys; "
+                f"spec = importlib.util.spec_from_file_location('connect', {str(CONNECT)!r}); "
+                "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+                f"raise SystemExit(0 if mod.http_head_via_socks('http://example.test/check', {port})[0] == 204 else 1)"
+            ),
+        ],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=10,
+    )
+    thread.join(2)
+    if result.returncode != 0:
+        raise AssertionError(f"SOCKS HTTP test failed\nstdout={result.stdout}\nstderr={result.stderr}")
+    if errors:
+        raise AssertionError(f"fake SOCKS server failed: {errors[0]}")
+    if seen.get("target") != ("example.test", 80):
+        raise AssertionError(f"unexpected SOCKS target: {seen.get('target')}")
+    if not seen.get("request", "").startswith("HEAD /check HTTP/1.1"):
+        raise AssertionError(f"unexpected HTTP request: {seen.get('request')!r}")
 
     cases = {
         "id": ["test-pass", "654321"],
