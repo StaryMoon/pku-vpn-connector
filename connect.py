@@ -31,12 +31,17 @@ LOG_PATH = CONFIG_DIR / "connect.log"
 RUNTIME_CONFIG_PATH = CONFIG_DIR / "runtime.json"
 POLL_SECONDS = 0.5
 START_WAIT_SECONDS = 12
+RESTART_WAIT_SECONDS = 5
+MAX_UNCONNECTED_EXITS = 3
 MAX_LOG_BYTES = 1_000_000
 
 DEFAULT_PROXY_PORT = "11080"
 DEFAULT_TEST_URL = "https://its.pku.edu.cn/"
 CONFIG_KEYS = ("user", "password", "id_card", "phone", "proxy_port")
 SECRET_KEYS = ("user", "password", "id_card", "phone")
+PUBLIC_COMMANDS = ("init", "start", "run", "stop", "restart", "status", "logs", "doctor", "test")
+INTERNAL_COMMANDS = ("watch",)
+ALL_COMMANDS = PUBLIC_COMMANDS + INTERNAL_COMMANDS
 
 
 class RedactingLogger:
@@ -380,7 +385,7 @@ def tmux_command(config):
         str(SCRIPT_PATH),
         "--runtime-config",
         str(RUNTIME_CONFIG_PATH),
-        "run",
+        "watch",
     ]
 
 
@@ -426,7 +431,15 @@ def wait_for_completion(child, logger):
     return status
 
 
-def run(config):
+def log_supervisor_event(config, message):
+    secrets = [str(config.get(key, "")) for key in SECRET_KEYS]
+    with RedactingLogger(LOG_PATH, secrets) as logger:
+        logger.event(message)
+
+
+def run(config, report=None):
+    if report is None:
+        report = {}
     check_programs(config)
     secrets = [str(config.get(key, "")) for key in SECRET_KEYS]
 
@@ -480,19 +493,23 @@ def run(config):
                 selected = child.match.group(1)
                 send_line(child, logger, selected, "session selection", secret=False)
             elif match == 7:
+                report["authenticated"] = True
                 logger.event("connected as user")
             elif match == 8:
                 if not saw_connected:
                     logger.event("ESP session established; VPN is connected")
                     saw_connected = True
+                    report["connected"] = True
             elif match == 9:
                 logger.event("session authentication expiry notice received")
             elif match == 10:
+                report["terminated_by_server"] = True
                 logger.event("session terminated by server")
                 terminate_child(child, logger)
                 return 1
             elif match == 11:
                 saw_insufficient_config = True
+                report["insufficient_config"] = True
                 logger.event(
                     "ocproxy did not receive VPN IP configuration; this can happen on campus "
                     "networks where PKU resources are already directly reachable"
@@ -504,6 +521,53 @@ def run(config):
                         "'./connect.py test' to check direct PKU reachability"
                     )
                 return wait_for_completion(child, logger)
+
+
+def watch(config):
+    check_programs(config)
+    unconnected_exits = 0
+    log_supervisor_event(config, "connector watch started")
+
+    try:
+        while True:
+            report = {}
+            started = time.monotonic()
+            status_code = run(config, report=report)
+            elapsed = time.monotonic() - started
+            connected = bool(report.get("connected"))
+
+            try:
+                status_code = int(status_code)
+            except (TypeError, ValueError):
+                status_code = 1
+
+            if connected:
+                unconnected_exits = 0
+                reason = "after a connected session ended"
+            else:
+                unconnected_exits += 1
+                if unconnected_exits >= MAX_UNCONNECTED_EXITS:
+                    log_supervisor_event(
+                        config,
+                        "connector watch stopping after "
+                        f"{unconnected_exits} exits before ESP was established; "
+                        "check credentials, prompts, and network reachability",
+                    )
+                    return status_code or 1
+                reason = (
+                    f"after exit {unconnected_exits}/{MAX_UNCONNECTED_EXITS} "
+                    "before ESP was established"
+                )
+
+            log_supervisor_event(
+                config,
+                f"connector watch restarting in {RESTART_WAIT_SECONDS}s {reason}; "
+                f"last status {status_code}, runtime {elapsed:.1f}s",
+            )
+            time.sleep(RESTART_WAIT_SECONDS)
+    except KeyboardInterrupt:
+        log_supervisor_event(config, "connector watch stopped by interrupt")
+        return 130
 
 
 def terminate_child(child, logger):
@@ -810,11 +874,12 @@ def test_connection(config, url):
 def parse_args(argv):
     parser = argparse.ArgumentParser(description="PKU VPN connector")
     parser.add_argument("--runtime-config", help=argparse.SUPPRESS)
+    command_metavar = "{" + ",".join(PUBLIC_COMMANDS) + "}"
     parser.add_argument(
         "command",
         nargs="?",
         default="start",
-        choices=["init", "start", "run", "stop", "restart", "status", "logs", "doctor", "test"],
+        metavar=command_metavar,
     )
     parser.add_argument("-n", "--lines", type=int, default=120, help="lines for logs command")
     parser.add_argument(
@@ -823,12 +888,16 @@ def parse_args(argv):
         default=DEFAULT_TEST_URL,
         help="URL for test command",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command not in ALL_COMMANDS:
+        choices = ", ".join(repr(command) for command in PUBLIC_COMMANDS)
+        parser.error(f"argument command: invalid choice: {args.command!r} (choose from {choices})")
+    return args
 
 
 def main(argv=None):
     args = parse_args(argv or sys.argv[1:])
-    requires_credentials = args.command in {"start", "run", "restart"}
+    requires_credentials = args.command in {"start", "run", "watch", "restart"}
     config = load_config(args.runtime_config, require_credentials=False)
 
     if requires_credentials and missing_credentials(config):
@@ -844,6 +913,8 @@ def main(argv=None):
         return start(config)
     if args.command == "run":
         return run(config)
+    if args.command == "watch":
+        return watch(config)
     if args.command == "stop":
         return stop(config)
     if args.command == "restart":

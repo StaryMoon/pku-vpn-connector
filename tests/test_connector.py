@@ -186,6 +186,66 @@ def run_sequence(name, expected):
             raise AssertionError(f"{name}: openconnect log does not show --no-proxy")
 
 
+def test_background_uses_watch_command():
+    with tempfile.TemporaryDirectory() as td:
+        temp = Path(td)
+        test_connect = copy_connect(temp / "project")
+        result = subprocess.run(
+            [
+                "python3",
+                "-c",
+                (
+                    "import importlib.util; "
+                    f"spec = importlib.util.spec_from_file_location('connect_under_test', {str(test_connect)!r}); "
+                    "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+                    "cmd = mod.tmux_command({'tmux': 'tmux'}); "
+                    "raise SystemExit(0 if cmd[-1] == 'watch' else 1)"
+                ),
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=10,
+        )
+        if result.returncode != 0:
+            raise AssertionError(
+                f"background tmux command does not use watch\nstdout={result.stdout}\nstderr={result.stderr}"
+            )
+
+
+def test_watch_stops_after_repeated_unconnected_exits():
+    with tempfile.TemporaryDirectory() as td:
+        temp = Path(td)
+        test_connect = copy_connect(temp / "project")
+        result = subprocess.run(
+            [
+                "python3",
+                "-c",
+                (
+                    "import importlib.util; "
+                    f"spec = importlib.util.spec_from_file_location('connect_under_test', {str(test_connect)!r}); "
+                    "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+                    "calls = []; "
+                    "mod.check_programs = lambda config, need_tmux=False: None; "
+                    "mod.time.sleep = lambda seconds: None; "
+                    "mod.MAX_UNCONNECTED_EXITS = 3; "
+                    "mod.RESTART_WAIT_SECONDS = 0; "
+                    "mod.run = lambda config, report=None: calls.append(1) or 1; "
+                    "status = mod.watch({'proxy_port': '11080'}); "
+                    "raise SystemExit(0 if status == 1 and len(calls) == 3 else 1)"
+                ),
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=10,
+        )
+        if result.returncode != 0:
+            raise AssertionError(
+                f"watch did not stop after repeated unconnected exits\nstdout={result.stdout}\nstderr={result.stderr}"
+            )
+
+
 def main():
     for argv in (
         [str(CONNECT), "--help"],
@@ -305,13 +365,22 @@ def main():
 
     server, direct_url = start_http_server()
     try:
-        result = subprocess.run(
-            [str(CONNECT), "test", direct_url],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=10,
-        )
+        with tempfile.TemporaryDirectory() as td:
+            temp = Path(td)
+            test_connect = copy_connect(temp / "project")
+            fake_tmux = temp / "tmux"
+            write_executable(fake_tmux, "#!/bin/sh\nexit 1\n")
+            env = os.environ.copy()
+            env["PKU_VPN_TMUX"] = str(fake_tmux)
+
+            result = subprocess.run(
+                [str(test_connect), "test", direct_url],
+                env=env,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=10,
+            )
     finally:
         server.shutdown()
         server.server_close()
@@ -319,6 +388,9 @@ def main():
         raise AssertionError(f"direct fallback test failed\nstdout={result.stdout}\nstderr={result.stderr}")
     if "reachable without it" not in result.stdout:
         raise AssertionError(f"direct fallback message missing\nstdout={result.stdout}")
+
+    test_background_uses_watch_command()
+    test_watch_stops_after_repeated_unconnected_exits()
 
     cases = {
         "id": ["test-pass", "654321"],

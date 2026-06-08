@@ -100,7 +100,7 @@ Run in the foreground for debugging:
 ./connect.py run
 ```
 
-The background connection uses tmux session `pku-vpn`. The SOCKS proxy listens on the configured port, usually `11080`.
+The background connection uses tmux session `pku-vpn`. The SOCKS proxy listens on the configured port, usually `11080`. If the VPN process exits after a connected session, the background session waits briefly and starts a new connection attempt.
 
 ## Configuration
 
@@ -191,6 +191,12 @@ If the VPN does not connect:
 ```sh
 ./connect.py status
 ./connect.py logs -n 80
+```
+
+If the tunnel drops after it was connected, background mode should restart it automatically. Use `./connect.py logs -n 120` to confirm whether the connector logged `connector watch restarting`. If the current tmux session was started with an older copy of the script, run:
+
+```sh
+./connect.py restart
 ```
 
 If the SOCKS port is already in use, choose another port:
