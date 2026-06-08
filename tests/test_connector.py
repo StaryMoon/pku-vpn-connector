@@ -50,19 +50,30 @@ time.sleep(0.1)
 """
 
 
+def copy_connect(work):
+    work.mkdir()
+    test_connect = work / "connect.sh"
+    shutil.copy2(CONNECT, test_connect)
+    test_connect.chmod(0o755)
+    return test_connect
+
+
+def write_executable(path, text="#!/bin/sh\nexit 0\n"):
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+
+
 def run_sequence(name, expected):
     with tempfile.TemporaryDirectory() as td:
         temp = Path(td)
         work = temp / "project"
-        work.mkdir()
-        test_connect = work / "connect.sh"
-        shutil.copy2(CONNECT, test_connect)
-        test_connect.chmod(0o755)
+        test_connect = copy_connect(work)
 
         fake = temp / "openconnect"
+        fake_ocproxy = temp / "ocproxy"
         transcript = temp / "transcript.txt"
-        fake.write_text(FAKE_OPENCONNECT, encoding="utf-8")
-        fake.chmod(0o755)
+        write_executable(fake, FAKE_OPENCONNECT)
+        write_executable(fake_ocproxy)
         transcript.write_text("", encoding="utf-8")
 
         env = os.environ.copy()
@@ -71,7 +82,7 @@ def run_sequence(name, expected):
                 "FAKE_OPENCONNECT_SEQUENCE": name,
                 "FAKE_OPENCONNECT_TRANSCRIPT": str(transcript),
                 "PKU_VPN_OPENCONNECT": str(fake),
-                "PKU_VPN_OCPROXY": "ocproxy",
+                "PKU_VPN_OCPROXY": str(fake_ocproxy),
                 "PKU_VPN_USER": "test-user",
                 "PKU_VPN_PASS": "test-pass",
                 "PKU_VPN_ID_CARD": "654321",
@@ -122,10 +133,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         temp = Path(td)
         work = temp / "project"
-        work.mkdir()
-        test_connect = work / "connect.sh"
-        shutil.copy2(CONNECT, test_connect)
-        test_connect.chmod(0o755)
+        test_connect = copy_connect(work)
 
         env = os.environ.copy()
         env["HOME"] = str(temp / "home")
@@ -149,6 +157,61 @@ def main():
         home_config = Path(env["HOME"]) / ".pku-vpn" / "config.json"
         if home_config.exists():
             raise AssertionError("first-run setup wrote config.json under HOME")
+
+    invalid_cases = (
+        ("id", "u_test\np_test\n12345\n7890\n12080\n", "ID-card suffix"),
+        ("phone", "u_test\np_test\n123456\n789\n12080\n", "phone middle digits"),
+        ("port", "u_test\np_test\n123456\n7890\n70000\n", "proxy_port"),
+    )
+    for label, input_text, expected_text in invalid_cases:
+        with tempfile.TemporaryDirectory() as td:
+            temp = Path(td)
+            test_connect = copy_connect(temp / "project")
+            result = subprocess.run(
+                [str(test_connect), "init"],
+                input=input_text,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=10,
+            )
+            if result.returncode == 0:
+                raise AssertionError(f"{label}: invalid config was accepted")
+            if expected_text not in result.stdout + result.stderr:
+                raise AssertionError(
+                    f"{label}: expected {expected_text!r}\nstdout={result.stdout}\nstderr={result.stderr}"
+                )
+
+    with tempfile.TemporaryDirectory() as td:
+        temp = Path(td)
+        test_connect = copy_connect(temp / "project")
+        fake = temp / "openconnect"
+        fake_ocproxy = temp / "ocproxy"
+        fake_tmux = temp / "tmux"
+        write_executable(fake)
+        write_executable(fake_ocproxy)
+        write_executable(fake_tmux)
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "PKU_VPN_OPENCONNECT": str(fake),
+                "PKU_VPN_OCPROXY": str(fake_ocproxy),
+                "PKU_VPN_TMUX": str(fake_tmux),
+            }
+        )
+        result = subprocess.run(
+            [str(test_connect), "doctor"],
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=10,
+        )
+        if result.returncode == 0:
+            raise AssertionError("doctor succeeded with missing config")
+        if "config is missing" not in result.stdout:
+            raise AssertionError(f"doctor did not report missing config\nstdout={result.stdout}")
 
     cases = {
         "id": ["test-pass", "654321"],

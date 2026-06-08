@@ -6,10 +6,10 @@ fi
 
 for _python in python3 /opt/homebrew/Caskroom/miniforge/base/bin/python3 /opt/homebrew/bin/python3 /usr/bin/python3; do
   if command -v "$_python" >/dev/null 2>&1; then
-    if "$_python" -c "import pexpect" >/dev/null 2>&1; then
+    if "$_python" -c "import sys; assert sys.version_info >= (3, 6); import pexpect" >/dev/null 2>&1; then
       exec "$_python" "$0" "$@"
     fi
-    if [ -z "${_fallback_python:-}" ]; then
+    if [ -z "${_fallback_python:-}" ] && "$_python" -c "import sys; assert sys.version_info >= (3, 6)" >/dev/null 2>&1; then
       _fallback_python="$(command -v "$_python")"
     fi
   fi
@@ -47,6 +47,7 @@ LOG_PATH = CONFIG_DIR / "connect.log"
 RUNTIME_CONFIG_PATH = CONFIG_DIR / "runtime.json"
 POLL_SECONDS = 0.5
 START_WAIT_SECONDS = 12
+MAX_LOG_BYTES = 1_000_000
 
 DEFAULT_PROXY_PORT = "11080"
 CONFIG_KEYS = ("user", "password", "id_card", "phone", "proxy_port")
@@ -61,6 +62,7 @@ class RedactingLogger:
 
     def __enter__(self):
         ensure_private_dir()
+        rotate_log_if_needed(self.log_path)
         try:
             self.log_path.touch(mode=0o600, exist_ok=True)
             os.chmod(self.log_path, 0o600)
@@ -99,6 +101,18 @@ def ensure_private_dir():
     CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         os.chmod(CONFIG_DIR, 0o700)
+    except OSError:
+        pass
+
+
+def rotate_log_if_needed(log_path):
+    try:
+        if log_path.exists() and log_path.stat().st_size > MAX_LOG_BYTES:
+            rotated_path = log_path.with_name(log_path.name + ".old")
+            if rotated_path.exists():
+                rotated_path.unlink()
+            os.replace(log_path, rotated_path)
+            os.chmod(rotated_path, 0o600)
     except OSError:
         pass
 
@@ -150,7 +164,12 @@ def env_overrides():
         "tmux": "PKU_VPN_TMUX",
         "url": "PKU_VPN_URL",
     }
-    return {key: value for key, env_name in mapping.items() if (value := env_value(env_name))}
+    overrides = {}
+    for key, env_name in mapping.items():
+        value = env_value(env_name)
+        if value:
+            overrides[key] = value
+    return overrides
 
 
 def load_config(runtime_config=None, require_credentials=False):
@@ -184,10 +203,33 @@ def validate_config(config, require_credentials=False):
             print(f"Missing VPN config: {', '.join(missing)}")
             print(f"Run: {sys.argv[0]} init")
             raise SystemExit(2)
+        errors = credential_errors(config)
+        if errors:
+            raise SystemExit("\n".join(errors))
+
+
+def validate_credentials_for_doctor(config):
+    errors = []
+    missing = missing_credentials(config)
+    if missing:
+        errors.append(f"missing VPN config: {', '.join(missing)}")
+    errors.extend(credential_errors(config))
+    return errors
 
 
 def missing_credentials(config):
     return [key for key in ("user", "password", "id_card", "phone") if not config.get(key)]
+
+
+def credential_errors(config):
+    errors = []
+    id_card = str(config.get("id_card", ""))
+    phone = str(config.get("phone", ""))
+    if id_card and not re.fullmatch(r"\d{6}", id_card):
+        errors.append("ID-card suffix must be exactly 6 digits")
+    if phone and not re.fullmatch(r"\d{4}", phone):
+        errors.append("phone middle digits must be exactly 4 digits")
+    return errors
 
 
 def prompt_with_default(label, current="", secret=False):
@@ -258,6 +300,74 @@ def check_programs(config, need_tmux=False):
         raise SystemExit(
             f"Missing required dependency: {', '.join(unique)}{dependency_hints(unique)}"
         )
+
+
+def program_exists(program):
+    return shutil.which(program) is not None
+
+
+def permission_mode(path):
+    try:
+        return path.stat().st_mode & 0o777
+    except OSError:
+        return None
+
+
+def doctor(config):
+    exit_code = 0
+    print("PKU VPN connector doctor")
+    print(f"script: {SCRIPT_PATH}")
+    print(f"config dir: {CONFIG_DIR}")
+    print(f"python: {sys.executable} ({sys.version.split()[0]})")
+
+    checks = []
+    checks.append(("pexpect", pexpect is not None, "install with: python3 -m pip install --user pexpect"))
+    for key in ("openconnect", "ocproxy", "tmux"):
+        program = config[key]
+        checks.append((key, program_exists(program), f"not found: {program}"))
+
+    for label, ok, detail in checks:
+        if ok:
+            print(f"ok: {label}")
+        else:
+            print(f"error: {label} - {detail}")
+            exit_code = 1
+
+    if CONFIG_PATH.exists():
+        print(f"ok: config exists at {CONFIG_PATH}")
+        config_mode = permission_mode(CONFIG_PATH)
+        if config_mode is not None and config_mode & 0o077:
+            print(f"warning: config permissions are {config_mode:03o}; run: chmod 600 {CONFIG_PATH}")
+            exit_code = 1
+        else:
+            print("ok: config permissions are private")
+    else:
+        print(f"error: config is missing; run: {sys.argv[0]} init")
+        exit_code = 1
+
+    if CONFIG_DIR.exists():
+        dir_mode = permission_mode(CONFIG_DIR)
+        if dir_mode is not None and dir_mode & 0o077:
+            print(f"warning: config directory permissions are {dir_mode:03o}; run: chmod 700 {CONFIG_DIR}")
+            exit_code = 1
+        else:
+            print("ok: config directory permissions are private")
+
+    credential_issues = validate_credentials_for_doctor(config)
+    if credential_issues:
+        for issue in credential_issues:
+            print(f"error: {issue}")
+        exit_code = 1
+    else:
+        print("ok: credential fields are present")
+
+    if is_port_listening(config["proxy_port"]):
+        print(f"warning: SOCKS port {config['proxy_port']} is already listening")
+        exit_code = 1
+    else:
+        print(f"ok: SOCKS port {config['proxy_port']} is available")
+
+    return exit_code
 
 
 def openconnect_command(config):
@@ -540,7 +650,7 @@ def parse_args(argv):
         "command",
         nargs="?",
         default="start",
-        choices=["init", "start", "run", "stop", "restart", "status", "logs"],
+        choices=["init", "start", "run", "stop", "restart", "status", "logs", "doctor"],
     )
     parser.add_argument("-n", "--lines", type=int, default=120, help="lines for logs command")
     return parser.parse_args(argv)
@@ -572,6 +682,8 @@ def main(argv=None):
         return status(config)
     if args.command == "logs":
         return logs(config, args.lines)
+    if args.command == "doctor":
+        return doctor(config)
     return 2
 
 
